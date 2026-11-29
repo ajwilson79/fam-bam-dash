@@ -5,8 +5,11 @@ import * as https from 'node:https'
 import * as http from 'node:http'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import * as os from 'node:os'
+import * as crypto from 'node:crypto'
 import { exec, execFile, spawn } from 'node:child_process'
 import type { Plugin } from 'vite'
+import QRCode from 'qrcode'
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -81,6 +84,68 @@ function checkPin(req: http.IncomingMessage, res: http.ServerResponse): boolean 
   res.writeHead(401, { 'Content-Type': 'application/json' })
   res.end('{"error":"admin pin required"}')
   return false
+}
+
+// ── Phone upload token ────────────────────────────────────────────────────────
+// The dashboard's QR code carries this secret, letting a phone upload photos
+// (and nothing else) without the admin PIN. Resetting it kills old links.
+
+const UPLOAD_TOKEN_FILE = path.resolve('data/upload-token.json')
+
+function newUploadToken(): string {
+  const token = crypto.randomBytes(18).toString('base64url')
+  fs.mkdirSync(path.dirname(UPLOAD_TOKEN_FILE), { recursive: true })
+  fs.writeFileSync(UPLOAD_TOKEN_FILE, JSON.stringify({ token }))
+  return token
+}
+
+function getUploadToken(): string {
+  try {
+    const { token } = JSON.parse(fs.readFileSync(UPLOAD_TOKEN_FILE, 'utf8')) as { token?: unknown }
+    if (typeof token === 'string' && token) return token
+  } catch { /* missing or corrupt — make a new one */ }
+  return newUploadToken()
+}
+
+/**
+ * Upload access. A request carrying X-Upload-Token must match the current token
+ * (even with no PIN configured, so a reset really revokes old links) unless it
+ * also has a valid admin PIN. Requests without a token follow checkPin().
+ */
+function checkPinOrUploadToken(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+  const provided = req.headers['x-upload-token']
+  if (typeof provided !== 'string') return checkPin(req, res)
+  const a = Buffer.from(provided)
+  const b = Buffer.from(getUploadToken())
+  if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true
+  const pin = getAdminPin()
+  if (pin && ((req.headers['x-admin-pin'] as string) ?? '').trim() === pin) return true
+  res.writeHead(401, { 'Content-Type': 'application/json' })
+  res.end('{"error":"upload link expired"}')
+  return false
+}
+
+/** True for the kiosk's own browser, but not for other sites it happens to show. */
+function isLocalDashboard(req: http.IncomingMessage): boolean {
+  const addr = req.socket.remoteAddress ?? ''
+  const loopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
+  const site = req.headers['sec-fetch-site']
+  return loopback && (site === undefined || site === 'same-origin' || site === 'none')
+}
+
+// Containers, VPNs and VM-only switches, none of which a phone can reach. Windows
+// names a bridged LAN adapter "vEthernet (...)" too, so only skip the internal ones.
+const VIRTUAL_NIC_RE = /^(docker|br-|veth|virbr|[Tt]ailscale|wg|tun|vEthernet \((Default Switch|WSL))/
+
+/** Address a phone on the home network can reach — the kiosk itself uses localhost. */
+function phoneBaseUrl(port: number): string | null {
+  const configured = (process.env.FAM_BAM_PUBLIC_URL ?? '').trim()
+  if (configured) return configured.replace(/\/+$/, '')
+  const found = Object.entries(os.networkInterfaces())
+    .filter(([name]) => !VIRTUAL_NIC_RE.test(name))
+    .flatMap(([, addrs]) => addrs ?? [])
+    .filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.'))
+  return found.length > 0 ? `http://${found[0].address}:${port}` : null
 }
 
 // ── Settings plugin ───────────────────────────────────────────────────────────
@@ -300,6 +365,7 @@ const IMAGE_RE = /\.(jpe?g|png|gif|webp|avif)$/i       // storable / serveable t
 const UPLOADABLE_RE = /\.(jpe?g|png|gif|webp|avif|heic|heif)$/i  // also accepts HEIC for conversion
 const HEIC_RE = /\.(heic|heif)$/i
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024 // 25 MB — caps per-file upload to prevent disk-fill DoS
+const TMP_PREFIX = '__tmp_'                // in-progress uploads, hidden from the list
 
 function photosPlugin(): Plugin {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true })
@@ -307,14 +373,14 @@ function photosPlugin(): Plugin {
 
   const listHandler: http.RequestListener = (_req, res) => {
     const files = fs.readdirSync(UPLOADS_DIR)
-      .filter(f => IMAGE_RE.test(f))
+      .filter(f => IMAGE_RE.test(f) && !f.startsWith(TMP_PREFIX))
       .map(f => ({ name: f, url: `/uploads/${encodeURIComponent(f)}` }))
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify(files))
   }
 
   const uploadHandler: http.RequestListener = (req, res) => {
-    if (!checkPin(req, res)) return
+    if (!checkPinOrUploadToken(req, res)) return
     const qs = new URL(req.url ?? '/', 'http://x').searchParams
     const raw = qs.get('name') ?? `photo-${Date.now()}.jpg`
     const safe = path.basename(raw).replace(/[^a-zA-Z0-9._-]/g, '_')
@@ -338,96 +404,128 @@ function photosPlugin(): Plugin {
     const isHeic = HEIC_RE.test(safe)
     const origExt = path.extname(safe)
     const base = path.basename(safe, origExt)
-    // HEIC files are converted to JPEG — find a non-colliding .jpg name
+    // HEIC files are converted to JPEG
     const storeExt = isHeic ? '.jpg' : origExt
-    let final = base + storeExt
-    let n = 1
-    while (fs.existsSync(path.join(UPLOADS_DIR, final))) final = `${base}-${n++}${storeExt}`
 
-    // Stream the upload to a temp path so conversion can write the real destination cleanly
-    const tmpPath = isHeic
-      ? path.join(UPLOADS_DIR, `__tmp_${Date.now()}${origExt}`)
-      : path.join(UPLOADS_DIR, final)
+    // Stream to a temp file so a half-finished upload never reaches the slideshow
+    const tmpBase = path.join(UPLOADS_DIR, `${TMP_PREFIX}${crypto.randomBytes(8).toString('hex')}`)
+    const tmpPath = tmpBase + (isHeic ? origExt : '.part')
     const dest = fs.createWriteStream(tmpPath)
 
     let received = 0
     let rejected = false
+    const discard = () => {
+      rejected = true
+      req.unpipe(dest)
+      dest.destroy()
+      fs.unlink(tmpPath, () => { /* ignore */ })
+    }
+
+    const fail = (error: string) => {
+      res.writeHead(500, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error }))
+    }
+
+    // Moves a finished file to a non-colliding name and announces it
+    const publish = (from: string) => {
+      let final = base + storeExt
+      let n = 1
+      while (fs.existsSync(path.join(UPLOADS_DIR, final))) final = `${base}-${n++}${storeExt}`
+      try {
+        fs.renameSync(from, path.join(UPLOADS_DIR, final))
+      } catch {
+        fs.unlink(from, () => {})
+        fail('failed to save file')
+        return
+      }
+      broadcast(`photo-added:${final}`)
+      broadcast('photos-changed')
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ name: final, url: `/uploads/${encodeURIComponent(final)}` }))
+    }
 
     // Attach the size watchdog BEFORE pipe so the first chunk is counted
     req.on('data', (chunk: Buffer) => {
       received += chunk.length
       if (received > MAX_UPLOAD_BYTES && !rejected) {
-        rejected = true
-        req.unpipe(dest)
-        dest.destroy()
-        fs.unlink(tmpPath, () => { /* ignore */ })
-        req.destroy()
+        discard()
         res.writeHead(413, { 'Content-Type': 'application/json' })
         res.end('{"error":"file too large"}')
+        req.destroy()
       }
     })
+    // A phone that locks or leaves Wi-Fi mid-upload
+    req.on('close', () => { if (!req.complete && !rejected) discard() })
 
     req.pipe(dest)
 
-    dest.on('finish', () => {
-      if (rejected) return
-      if (isHeic) {
-        const finalPath = path.join(UPLOADS_DIR, final)
+    // 'close' rather than 'finish': the file must be closed before it is renamed
+    dest.on('close', () => {
+      if (rejected || !dest.writableFinished) return
+      if (!isHeic) { publish(tmpPath); return }
 
-        // iOS Safari converts HEIC to JPEG before upload but keeps the .HEIC
-        // filename. Detect this by checking magic bytes so we don't feed a JPEG
-        // to heif-convert (which only accepts real HEIC/HEIF containers).
-        let alreadyJpeg = false
-        try {
-          const buf = Buffer.alloc(3)
-          const fd = fs.openSync(tmpPath, 'r')
-          fs.readSync(fd, buf, 0, 3, 0)
-          fs.closeSync(fd)
-          alreadyJpeg = buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF
-        } catch { /* if we can't read, let heif-convert try and fail naturally */ }
+      // iOS Safari converts HEIC to JPEG before upload but keeps the .HEIC
+      // filename. Detect this by checking magic bytes so we don't feed a JPEG
+      // to heif-convert (which only accepts real HEIC/HEIF containers).
+      let alreadyJpeg = false
+      try {
+        const buf = Buffer.alloc(3)
+        const fd = fs.openSync(tmpPath, 'r')
+        fs.readSync(fd, buf, 0, 3, 0)
+        fs.closeSync(fd)
+        alreadyJpeg = buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF
+      } catch { /* if we can't read, let heif-convert try and fail naturally */ }
 
-        if (alreadyJpeg) {
-          // Already JPEG — just move it into place
-          fs.rename(tmpPath, finalPath, (renameErr) => {
-            if (renameErr) {
-              fs.unlink(tmpPath, () => {})
-              res.writeHead(500, { 'Content-Type': 'application/json' })
-              res.end('{"error":"failed to save file"}')
-              return
-            }
-            broadcast('photos-changed')
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ name: final, url: `/uploads/${encodeURIComponent(final)}` }))
-          })
-          return
-        }
+      if (alreadyJpeg) { publish(tmpPath); return }
 
-        // Real HEIC — convert with heif-convert (handles HEVC + rotation metadata)
-        execFile('heif-convert', ['-q', '90', tmpPath, finalPath],
-          (err, _stdout, stderr) => {
-            fs.unlink(tmpPath, () => {})
-            if (err) {
-              const detail = (stderr || err.message || '').trim()
-              process.stderr.write(`[heif-convert] ${detail}\n`)
-              res.writeHead(500, { 'Content-Type': 'application/json' })
-              res.end(JSON.stringify({ error: `HEIC conversion failed: ${detail}` }))
-              return
-            }
-            broadcast('photos-changed')
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ name: final, url: `/uploads/${encodeURIComponent(final)}` }))
+      // Real HEIC — convert with heif-convert (handles HEVC + rotation metadata)
+      const converted = `${tmpBase}-converted.jpg`
+      execFile('heif-convert', ['-q', '90', tmpPath, converted],
+        (err, _stdout, stderr) => {
+          fs.unlink(tmpPath, () => {})
+          if (err) {
+            fs.unlink(converted, () => {})
+            const detail = (stderr || err.message || '').trim()
+            process.stderr.write(`[heif-convert] ${detail}\n`)
+            fail(`HEIC conversion failed: ${detail}`)
+            return
           }
-        )
-        return
-      }
-      broadcast('photos-changed')
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ name: final, url: `/uploads/${encodeURIComponent(final)}` }))
+          publish(converted)
+        }
+      )
     })
     dest.on('error', () => {
       if (rejected) return
       res.writeHead(500); res.end('Write failed')
     })
+  }
+
+  const linkHandler: http.RequestListener = async (req, res) => {
+    // Mounted at /api/upload-link, so req.url holds only what follows it
+    const route = (req.url ?? '/').split('?')[0]
+    if (route === '/reset' && req.method === 'POST') {
+      if (!checkPin(req, res)) return
+      newUploadToken()
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('{"ok":true}')
+      return
+    }
+    if (route !== '/' || req.method !== 'GET') { res.writeHead(404); res.end('Not found'); return }
+    if (!isLocalDashboard(req) && !checkPin(req, res)) return
+    const base = phoneBaseUrl(req.socket.localPort ?? 12000)
+    if (!base) {
+      res.writeHead(503, { 'Content-Type': 'application/json' })
+      res.end('{"error":"no network address"}')
+      return
+    }
+    try {
+      const url = `${base}/upload.html?t=${getUploadToken()}`
+      const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' })
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      res.end(JSON.stringify({ url, svg }))
+    } catch (err) {
+      res.writeHead(500); res.end(String(err))
+    }
   }
 
   const deleteHandler: http.RequestListener = (req, res) => {
@@ -500,6 +598,7 @@ function photosPlugin(): Plugin {
     s.middlewares.use('/api/photos/upload', uploadHandler)
     s.middlewares.use('/api/photos/delete', deleteHandler)
     s.middlewares.use('/api/photos/thumb', thumbHandler)
+    s.middlewares.use('/api/upload-link', linkHandler)
   }
 
   return {
@@ -734,6 +833,10 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: 'jsdom',
       setupFiles: ['./src/__tests__/setup.ts'],
+    },
+    build: {
+      // upload.html is the standalone page phones open from the dashboard's QR code
+      rollupOptions: { input: { main: 'index.html', upload: 'upload.html' } },
     },
     server: {
       host: true,

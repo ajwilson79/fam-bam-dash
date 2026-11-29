@@ -1,0 +1,71 @@
+/* Phone upload page — Midnight teal, matching the dashboard's dark theme */
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: #0c1a24;
+  color: #eaf6f6;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 1.05rem;
+}
+
+main {
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem calc(2rem + env(safe-area-inset-bottom));
+  text-align: center;
+}
+
+h1 { margin: 0 0 0.5rem; }
+p { color: #8fb3b6; }
+
+.button {
+  display: block;
+  width: 100%;
+  padding: 1.25rem;
+  border: none;
+  border-radius: 1rem;
+  background: #5eead4;
+  color: #062a2a;
+  font: 600 1.25rem system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.button:active { opacity: 0.8; }
+.button[hidden] { display: none; }
+/* Visually hidden but still focusable */
+.button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.button:focus-within { outline: 3px solid #fff; outline-offset: 2px; }
+
+#status { min-height: 1.5em; color: #eaf6f6; font-weight: 600; }
+
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+
+li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.9rem 1rem;
+  border-radius: 0.75rem;
+  background: #12272f;
+  border: 1px solid #28464e;
+  text-align: left;
+}
+
+li .state { font-size: 0.9rem; color: #8fb3b6; text-align: right; }
+li.done .state { color: #5eead4; }
+li.failed .state { color: #fca5a5; }
+li progress { grid-column: 1 / -1; width: 100%; accent-color: #5eead4; }
+li.done progress, li.failed progress { display: none; }
+
+li button {
+  grid-column: 1 / -1;
+  padding: 0.7rem;
+  border-radius: 0.5rem;
+  border: 1px solid #5eead4;
+  background: none;
+  color: #5eead4;
+  font-size: 1rem;
+}

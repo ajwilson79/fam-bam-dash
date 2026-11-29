@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0c1a24" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Add photos · Fam Bam Dash</title>
+  </head>
+  <body>
+    <main>
+      <h1>Add photos</h1>
+      <p id="intro">Pick photos to show on the family dashboard.</p>
+      <label id="picker" class="button">
+        <span id="picker-label">Choose photos</span>
+        <input id="files" type="file" accept="image/*" multiple />
+      </label>
+      <p id="status" role="status"></p>
+      <ul id="list"></ul>
+    </main>
+    <script type="module" src="/src/upload/main.ts"></script>
+  </body>
+</html>

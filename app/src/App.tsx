@@ -7,18 +7,21 @@ import AdminPinPrompt from './widgets/AdminPinPrompt'
 import VirtualKeyboard from './widgets/VirtualKeyboard'
 import Clock from './widgets/Clock'
 import TodoPanel from './widgets/TodoPanel'
-import { useEffect, useRef, useState } from 'react'
+import PhotoQrModal from './widgets/PhotoQrModal'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { effectiveTheme, getTabId, loadSettings, setSettings, subscribeSettings, syncSettingsFromServer, type WebApp } from './lib/settings'
 import { handleOAuthCallback } from './lib/oauth'
 import { syncCalendars } from './lib/gapi'
 import { syncFromServer } from './lib/todo'
 import { verifyAdminAccess } from './lib/admin'
-import { notifyPhotosChanged } from './lib/photos'
+import { notifyPhotoAdded, notifyPhotosChanged } from './lib/photos'
 import { getBackdropPhoto, subscribeBackdropPhoto } from './lib/backdrop'
 
 function App() {
   const [openSettings, setOpenSettings] = useState(false)
   const [pinPromptOpen, setPinPromptOpen] = useState(false)
+  const [qrOpen, setQrOpen] = useState(false)
+  const closeQr = useCallback(() => setQrOpen(false), [])
   const [activeApp, setActiveApp] = useState<WebApp | null>(null)
   const [keyboardVisible, setKeyboardVisible] = useState(false)
   const [theme, setTheme] = useState(() => effectiveTheme(loadSettings()))
@@ -178,6 +181,9 @@ function App() {
       if (e.data.startsWith('reload:')) {
         const senderTabId = e.data.slice(7)
         if (senderTabId !== getTabId()) window.location.reload()
+      } else if (e.data.startsWith('photo-added:')) {
+        setQrOpen(false)  // get out of the way of the new photo
+        notifyPhotoAdded(e.data.slice('photo-added:'.length))
       } else if (e.data === 'photos-changed') {
         notifyPhotosChanged()
       } else if (e.data === 'countdowns-changed') {
@@ -186,6 +192,7 @@ function App() {
         resetIdleTimerRef.current?.()
       } else if (e.data === 'display-mode:screensaver') {
         setActiveApp(null)  // an open app would sit on top of the screensaver
+        setQrOpen(false)
         setIsIdle(true)
       }
     }
@@ -287,6 +294,14 @@ function App() {
             </button>
           )}
           <button
+            onClick={() => setQrOpen(true)}
+            className="settings-fab"
+            aria-label="Add photos from your phone"
+            title="Add photos from your phone"
+          >
+            📷
+          </button>
+          <button
             onClick={requestOpenSettings}
             className="settings-fab"
             aria-label="Open settings"
@@ -295,6 +310,8 @@ function App() {
           </button>
         </div>
       )}
+
+      {qrOpen && <PhotoQrModal onClose={closeQr} />}
 
       {pinPromptOpen && (
         <AdminPinPrompt

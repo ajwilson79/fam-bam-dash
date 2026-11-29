@@ -36,6 +36,12 @@ export function notifyPhotosChanged() {
   window.dispatchEvent(new CustomEvent('photos-changed'))
 }
 
+/** Tells mounted slideshows to show a just-uploaded photo next. */
+export function notifyPhotoAdded(name: string) {
+  // Same URL form as the `url` returned by /api/photos/list
+  window.dispatchEvent(new CustomEvent('photo-added', { detail: `/uploads/${encodeURIComponent(name)}` }))
+}
+
 export function shuffle<T>(arr: T[]): T[] {
   const a = arr.slice()
   for (let i = a.length - 1; i > 0; i--) {

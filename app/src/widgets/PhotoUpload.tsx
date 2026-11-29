@@ -11,6 +11,7 @@ export default function PhotoUpload() {
   const [dragging, setDragging] = useState(false)
   const [loading, setLoading] = useState(true)
   const inputRef = useRef<HTMLInputElement>(null)
+  const [linkStatus, setLinkStatus] = useState('')
 
   async function fetchList() {
     try {
@@ -55,6 +56,15 @@ export default function PhotoUpload() {
     notifyPhotosChanged()
   }
 
+  async function resetPhoneLink() {
+    try {
+      const res = await fetch('/api/upload-link/reset', { method: 'POST', headers: adminHeaders() })
+      setLinkStatus(res.ok ? '✓ Reset. Scan the new QR code to upload.' : `Reset failed: HTTP ${res.status}`)
+    } catch (err) {
+      setLinkStatus(`Reset failed: ${String(err)}`)
+    }
+  }
+
   function onDrop(e: React.DragEvent) {
     e.preventDefault()
     setDragging(false)
@@ -97,6 +107,17 @@ export default function PhotoUpload() {
           ))}
         </div>
       )}
+
+      {/* Phone upload link */}
+      <div className="photo-link-row">
+        <div>
+          <div className="photo-upload-section-label">Phone upload link</div>
+          <div className="photo-link-hint">
+            {linkStatus || 'Resetting stops old QR codes and shared links from working.'}
+          </div>
+        </div>
+        <button className="cal-admin-btn" onClick={resetPhoneLink}>Reset link</button>
+      </div>
 
       {/* Photo grid */}
       <div className="photo-upload-section-label">

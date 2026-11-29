@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchGooglePhotosAlbum, getGooglePhotosToken, loadLocalPhotos, loadUploadedPhotos, shuffle, type PhotoItem } from '../lib/photos'
 import { loadSettings, subscribeSettings } from '../lib/settings'
 import { setBackdropPhoto } from '../lib/backdrop'
@@ -10,8 +10,10 @@ function useLocalAndGooglePhotos() {
 
   useEffect(() => {
     let mounted = true
+    let latest = 0
+    // Reloads keep the current photo on screen; only the first load shows a placeholder
     async function load() {
-      setLoading(true)
+      const mine = ++latest
       try {
         const [local, uploaded] = await Promise.all([loadLocalPhotos(), loadUploadedPhotos()])
         let merged = [...local, ...uploaded]
@@ -27,7 +29,8 @@ function useLocalAndGooglePhotos() {
             console.warn('Google Photos load failed', e)
           }
         }
-        if (mounted) { setPhotos(merged); setLoading(false) }
+        // An older, slower load must not overwrite a newer list
+        if (mounted && mine === latest) { setPhotos(merged); setLoading(false) }
       } catch (e) {
         if (mounted) { setError(e instanceof Error ? e.message : 'Photo load failed'); setLoading(false) }
       }
@@ -67,16 +70,55 @@ export default function PhotoSlideshow({ intervalMs, shuffleOn, publishBackdrop 
   )
   listRef.current = list
 
+  // Newly uploaded photos wait here and are shown ahead of the normal rotation
+  const pendingRef = useRef<string[]>([])
+  const justAddedRef = useRef<string | null>(null)
+  const [justAdded, setJustAdded] = useState<string | null>(null)
+  const [jumpNonce, setJumpNonce] = useState(0)  // restarts the interval after a jump
+
+  const showNextNew = useCallback(() => {
+    for (let q = 0; q < pendingRef.current.length; q++) {
+      const src = pendingRef.current[q]
+      const at = listRef.current.findIndex(p => p.src === src)
+      if (at === -1) continue  // not loaded yet
+      pendingRef.current.splice(q, 1)
+      justAddedRef.current = src
+      setJustAdded(src)
+      setIdx(at)
+      setJumpNonce(n => n + 1)
+      return true
+    }
+    return false
+  }, [])
+
   useEffect(() => {
-    if (list.length === 0) return
+    const onAdded = (e: Event) => { pendingRef.current.push((e as CustomEvent<string>).detail) }
+    window.addEventListener('photo-added', onAdded)
+    return () => window.removeEventListener('photo-added', onAdded)
+  }, [])
+
+  // The list changed (and may be reshuffled): keep a new photo that is on screen
+  // there for its turn, otherwise jump to the next waiting one.
+  useEffect(() => {
+    const at = list.findIndex(p => p.src === justAddedRef.current)
+    if (at !== -1) setIdx(at)
+    else showNextNew()
+  }, [list, showNextNew])
+
+  const hasPhotos = list.length > 0
+  useEffect(() => {
+    if (!hasPhotos) return
     const id = setInterval(() => {
+      if (showNextNew()) return
+      justAddedRef.current = null
+      setJustAdded(null)
       setIdx(prev => {
         const len = listRef.current.length
         return len === 0 ? 0 : (prev + 1) % len
       })
     }, resolvedInterval)
     return () => clearInterval(id)
-  }, [list, resolvedInterval])
+  }, [hasPhotos, resolvedInterval, jumpNonce, showNextNew])
 
   const currentSrc = list.length > 0 ? list[idx % list.length].src : null
   useEffect(() => {
@@ -119,12 +161,13 @@ export default function PhotoSlideshow({ intervalMs, shuffleOn, publishBackdrop 
       />
       {/* Foreground — full image with Ken Burns zoom/pan. Key restarts animation on change. */}
       <img
-        key={safeIdx}
+        key={`${safeIdx}-${photo.src}`}
         src={photo.src}
         alt=""
         className="absolute inset-0 w-full h-full object-contain"
         style={{ animation: `${kbVariant} ${resolvedInterval}ms linear forwards` }}
       />
+      {photo.src === justAdded && <div className="photo-just-added">✨ Just added</div>}
     </div>
   )
 }

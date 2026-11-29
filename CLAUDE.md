@@ -37,7 +37,8 @@ Vite Node.js process
     ├── /api/settings        → reads/writes data/settings.json
     ├── /api/todos           → reads/writes data/todos.json
     ├── /api/photos/list     → list uploaded photos from public/uploads/
-    ├── /api/photos/upload   → write file to public/uploads/ (PIN gated)
+    ├── /api/photos/upload   → write file to public/uploads/ (PIN or phone upload token)
+    ├── /api/upload-link     → phone upload URL + QR SVG (kiosk loopback or PIN); POST /reset (PIN gated)
     ├── /api/photos/delete   → delete file from public/uploads/ (PIN gated)
     ├── /api/photos/thumb    → generate/serve 400×300 JPEG thumbnail (cached in public/uploads/.thumbs/)
     ├── /uploads/*           → serve public/uploads/ directly (preview mode only; dev serves it natively)
@@ -64,10 +65,11 @@ No external state library. Two custom pub/sub modules handle all shared state:
 - **`lib/settings.ts`** — `Settings` type (weather, calendar, slideshow, todo, idle, motionSensor, theme, autoTheme, webApps) and `WebApp` type (`{ name, url, icon }`), `subscribeSettings()` / `setSettings()`. Persists to `localStorage` + `/api/settings` (server backup). Restored from server on startup via `syncSettingsFromServer()`. `SettingsPanel` also calls `syncSettingsFromServer()` each time it opens to prevent a remote browser from overwriting data saved by another device.
 - **`lib/todo.ts`** — `TodoState` type, `subscribeTodo()` / `saveState()`. Same dual-persistence pattern. Checked items auto-remove after a configurable delay via `autoRemoveExpired()`. `editItem(state, listId, itemId, text)` updates item text in place (pure, returns new state). `reorderItems(state, listId, fromIdx, toIdx)` moves an item within its list; `togglePin(state, listId, itemId)` flags an item `pinned` and moves it to the top — `addItem` inserts new items below the pinned block so pins never get buried.
 
-Multi-tab sync: All tabs connect to `/api/sse`. The SSE stream carries four event types:
+Multi-tab sync: All tabs connect to `/api/sse`. The SSE stream carries five event types:
 - `reload:<tabId>` — broadcast when settings/todos are saved; tabs with a different `tabId` reload
 - `display-mode:dashboard` / `display-mode:screensaver` — broadcast when the motion sensor script POSTs to `/api/display-mode`; all tabs switch mode immediately
 - `photos-changed` — broadcast when a photo is uploaded or deleted; all tabs reload the slideshow immediately
+- `photo-added:<name>` — sent just before `photos-changed` after an upload; slideshows show that photo next with a "Just added" label, and the QR modal closes
 - `countdowns-changed` — broadcast when the countdown list is saved; all tabs reload countdown state immediately
 
 Server sync on startup: both `syncFromServer()` (todos) and `syncSettingsFromServer()` always apply the server state over any cached localStorage — the server is the authoritative source. Local state is only kept if it is byte-for-byte identical to the server copy.
@@ -103,6 +105,7 @@ app/src/
 - **Photo sources** — `import.meta.glob` for bundled assets + runtime `/api/photos/list` + optional Google Photos album.
 - **Photo thumbnails** — The admin panel (`PhotoUpload.tsx`) fetches `/api/photos/thumb?name=<file>` instead of full-size URLs. The server generates a 400×300 JPEG on first request using `sharp` and caches it in `public/uploads/.thumbs/`. The slideshow always uses full-size originals. Thumbnails are deleted alongside their originals.
 - **HEIC upload conversion** — HEIC/HEIF files (iPhone default format) are accepted on upload and converted to JPEG server-side by `heif-convert` (from `libheif-examples`). `sharp`'s bundled libvips on ARM is compiled with AV1/AVIF support only — it cannot decode HEVC-encoded HEIC. `heif-convert` handles HEVC decoding, ICC color profiles, and HEIF rotation metadata correctly. iOS Safari converts HEIC to JPEG before uploading but keeps the `.heic` filename — the server detects this via magic bytes (`FF D8 FF`) and renames directly without conversion. `pi-setup.sh` installs `libheif-examples` automatically.
+- **Phone upload** — The 📷 button opens `PhotoQrModal`, a QR code for `upload.html?t=<token>` (a second Vite entry: plain TypeScript in `src/upload/`, no React). The token lives in `data/upload-token.json`, is sent as `X-Upload-Token`, and only authorises uploads; resetting it in Settings → Photos revokes old links. `/api/upload-link` is readable only by the kiosk's own page (loopback and same-origin) or with the admin PIN — with no PIN configured it is open, like uploads themselves. The phone page downscales to a 2560 px JPEG before sending. Uploads stream to a `__tmp_*` file and are renamed only when complete.
 - **Preview mode static files** — `vite preview` only serves `dist/` (a build snapshot), so the `photosPlugin` registers a middleware in `configurePreviewServer` that serves newly uploaded files from `public/uploads/` directly at `/uploads/*`. Dev mode is unaffected (Vite serves `public/` natively).
 - **Countdown timers** — `widgets/Calendar.tsx` shows a ⏱ toggle on each future event. Active countdowns persist to `data/countdowns.json` via `/api/countdowns` (no PIN required — dashboard-facing state, not admin-gated). Changes broadcast `countdowns-changed` via SSE so all devices update instantly. Past-event countdowns auto-remove on each calendar refresh. The calendar fetches 90 days ahead so countdowns can be set on events beyond the default schedule window.
 - **Touch-drag scroll (Pi/Wayland)** — Pi touch screens on Wayland report gestures as pointer events, not Web Touch Events, so `touch-action: pan-y` has no effect. `App.tsx` attaches a `pointerdown`/`pointermove` handler to `.dash-left` that manually updates `scrollTop`. An 8 px movement threshold distinguishes taps (pointer not captured; click fires normally) from scroll drags (pointer captured; subsequent clicks suppressed).
@@ -123,6 +126,7 @@ Defined in `app/.env.local` (gitignored). Use `app/.env.example` as a template.
 | `VITE_TIMEZONE` | Browser | Calendar display timezone (e.g. `America/New_York`) |
 | `GCAL_ICAL_URL` | Server only | iCal feed URL (proxied to avoid CORS) |
 | `VITE_GOOGLE_PHOTOS_ALBUM_ID` | Browser | Google Photos album ID |
+| `FAM_BAM_PUBLIC_URL` | Server only | Optional base address for the phone-upload QR code; defaults to `http://<LAN IP>:<port>` |
 | `FAM_BAM_ADMIN_PIN` | Server only | If set, gates admin mutations (settings write, photo upload/delete, OAuth token exchange) behind an `X-Admin-Pin` header. Dashboard reads and todo writes stay open. Blank = disabled. |
 
 ## Adding Features
