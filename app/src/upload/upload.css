@@ -33,6 +33,8 @@ p { color: #8fb3b6; }
 }
 
 .button:active { opacity: 0.8; }
+/* The picker steps back once Upload is the main action */
+.button.secondary { background: none; color: #5eead4; border: 2px solid #5eead4; }
 .button[hidden] { display: none; }
 /* Visually hidden but still focusable */
 .button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
@@ -40,32 +42,84 @@ p { color: #8fb3b6; }
 
 #status { min-height: 1.5em; color: #eaf6f6; font-weight: 600; }
 
-ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+/* Staged and uploaded photos */
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: 0.6rem;
+}
 
 li {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.9rem 1rem;
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
   border-radius: 0.75rem;
   background: #12272f;
   border: 1px solid #28464e;
-  text-align: left;
 }
 
-li .state { font-size: 0.9rem; color: #8fb3b6; text-align: right; }
-li.done .state { color: #5eead4; }
-li.failed .state { color: #fca5a5; }
-li progress { grid-column: 1 / -1; width: 100%; accent-color: #5eead4; }
-li.done progress, li.failed progress { display: none; }
+li img { width: 100%; height: 100%; object-fit: cover; display: block; }
+li.no-preview img { visibility: hidden; }
+li.no-preview::before {
+  content: 'No preview';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #8fb3b6;
+  font-size: 0.85rem;
+}
 
-li button {
-  grid-column: 1 / -1;
-  padding: 0.7rem;
+.remove {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.3rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 1.1rem;
+}
+
+.footer {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.4rem 0.5rem;
+  background: rgba(0, 0, 0, 0.7);
+  font-size: 0.85rem;
+}
+
+.footer progress { width: 100%; accent-color: #5eead4; }
+.retry {
+  padding: 0.55rem;
   border-radius: 0.5rem;
   border: 1px solid #5eead4;
   background: none;
   color: #5eead4;
-  font-size: 1rem;
+  font-size: 0.95rem;
+}
+
+/* What each state shows */
+li[data-state="staged"] .footer { display: none; }
+li[data-state="queued"] .remove,
+li[data-state="done"] .remove { display: none; }
+li:not([data-state="queued"]) progress { display: none; }
+li:not([data-state="failed"]) .retry { display: none; }
+li[data-state="done"] .footer { color: #5eead4; }
+li[data-state="failed"] .footer { color: #fca5a5; }
+ul.expired .remove, ul.expired .retry { display: none; }
+
+/* Stays in reach however many photos are picked */
+#submit {
+  position: sticky;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  margin-top: 1rem;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
 }
