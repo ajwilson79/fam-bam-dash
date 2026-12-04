@@ -161,3 +161,4 @@ add-recipe-app.sh
 .aider/
 .claude/settings.local.json
 app/data/
+add-fly-by-app.sh
