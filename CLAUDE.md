@@ -36,6 +36,7 @@ Browser (React SPA)
 Vite Node.js process
     ├── /api/settings        → reads/writes data/settings.json
     ├── /api/todos           → reads/writes data/todos.json
+    ├── /api/todos/add       → POST {list, text}: append one item to a list by name (Alexa skill; no PIN; broadcasts reload)
     ├── /api/photos/list     → list uploaded photos from public/uploads/
     ├── /api/photos/upload   → write file to public/uploads/ (PIN or phone upload token)
     ├── /api/upload-link     → phone upload URL + QR SVG (kiosk loopback or PIN); POST /reset (PIN gated)

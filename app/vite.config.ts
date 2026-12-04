@@ -10,6 +10,7 @@ import * as crypto from 'node:crypto'
 import { exec, execFile, spawn } from 'node:child_process'
 import type { Plugin } from 'vite'
 import QRCode from 'qrcode'
+import { addTodoByListName } from './src/lib/todoAdd.ts'
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -277,6 +278,29 @@ function todosPlugin(): Plugin {
   type Middleware = (req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void
   const middleware: Middleware = (req, res, next) => {
     if (!req.url?.startsWith('/api/todos')) { next(); return }
+
+    // POST /api/todos/add { list, text } — append one item to a list by name (Alexa skill).
+    // Must be matched before the generic POST below, which overwrites the whole file.
+    // Read-modify-write is synchronous, so it can't interleave with another request here.
+    if (req.url.split('?')[0] === '/api/todos/add' && req.method === 'POST') {
+      readBody(req).then(body => {
+        const reply = (status: number, payload: unknown) => {
+          res.writeHead(status, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(payload))
+        }
+        let input: { list?: unknown; text?: unknown }
+        try { input = JSON.parse(body) } catch { reply(400, { error: 'invalid json' }); return }
+        let state
+        try { state = JSON.parse(fs.readFileSync(TODOS_FILE, 'utf-8')) } catch { state = { lists: [] } }
+        const result = addTodoByListName(state, input?.list, input?.text)
+        if (!result.ok) { reply(result.status, { error: result.error, lists: result.lists }); return }
+        fs.writeFileSync(TODOS_FILE, JSON.stringify(result.state), 'utf-8')
+        reply(200, { ok: true, list: result.listName, text: result.text })
+        broadcast('reload:alexa')
+      }).catch(() => { res.writeHead(500); res.end() })
+      return
+    }
+
     if (req.method === 'GET') {
       try {
         const data = fs.readFileSync(TODOS_FILE, 'utf-8')
